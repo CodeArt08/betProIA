@@ -1,0 +1,14 @@
+{
+  "source": "sqlite",
+  "total_rows": 6910,
+  "num_features": 122,
+  "train_rows": 5528,
+  "test_rows": 1382,
+  "reference_rows": 4837,
+  "current_rows": 2073,
+  "class_distribution": {
+    "V": 3316,
+    "N": 1974,
+    "D": 1620
+  }
+}

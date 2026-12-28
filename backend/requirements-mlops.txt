@@ -1,0 +1,12 @@
+# Dépendances MLOps et qualité CI/CD
+-r requirements.txt
+
+dvc>=3.50.0,<4.0.0
+mlflow>=2.12.0,<3.0.0
+evidently>=0.4.30
+pytest>=8.0.0
+ruff>=0.4.0
+
+# Optionnels (à décommenter au besoin)
+# playwright>=1.42.0
+# tensorflow>=2.15.0
