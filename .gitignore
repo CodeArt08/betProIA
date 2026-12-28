@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Environment & Secrets
+.env
+backend/.env
+*.local
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+npm-debug.log*
+
+# Logs & temporary files
+logs/*.log
+*.log
+tmp/
+temp/
+
+# MLflow local tracking store (use remote tracking server in production)
+mlruns/
+mlartifacts/
+mlflow.db
+
+# DVC local remote cache
+dvc_storage/
+.dvc/cache/
+.dvc/tmp/
+
+# Generated monitoring reports (kept fresh via pipeline)
+reports/*.html
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,25 @@
+{
+  "generated_at": "2026-12-28T19:21:28.427653+00:00",
+  "reference_rows": 4837,
+  "current_rows": 2073,
+  "evidently_version": "0.7+",
+  "drift": {
+    "dataset_drift": false,
+    "drift_share": 0.0,
+    "drifted_columns": 0,
+    "total_columns": 124,
+    "drift_threshold": 0.5,
+    "needs_retrain": false,
+    "current_accuracy": 0.5181
+  },
+  "infra": {
+    "model_exists": true,
+    "model_size_mb": 0.009,
+    "db_exists": true,
+    "db_size_mb": 10.297,
+    "cpu_percent": 4.0,
+    "memory_percent": 80.2,
+    "disk_percent": 91.3
+  },
+  "report_html": "reports/evidently_drift_report.html"
+}
