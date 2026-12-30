@@ -1,0 +1,49 @@
+# Paramètres du pipeline MLOps (suivis par DVC et MLflow)
+
+data:
+  db_path: backend/data/bet261_prediction.db
+  raw_export_path: data/processed/dataset.csv
+  reference_path: data/processed/reference.csv
+  current_path: data/processed/current.csv
+  train_path: data/processed/train.csv
+  test_path: data/processed/test.csv
+  test_size: 0.2
+  reference_ratio: 0.7
+  min_db_samples: 100
+  synthetic_samples: 800
+  random_state: 42
+
+train:
+  experiment_name: betpro-match-prediction
+  tracking_uri: file:./mlruns
+  model_output_path: models/model.pkl
+  metadata_output_path: models/model_metadata.json
+  metrics_output_path: metrics/train_metrics.json
+  cv_folds: 5
+  random_state: 42
+  candidates:
+    logistic_regression:
+      C: 0.5
+      max_iter: 2000
+    random_forest:
+      n_estimators: 200
+      max_depth: 12
+      min_samples_split: 5
+      min_samples_leaf: 2
+    gradient_boosting:
+      n_estimators: 150
+      max_depth: 5
+      learning_rate: 0.08
+      subsample: 0.8
+
+evaluate:
+  metrics_output_path: metrics/eval_metrics.json
+  report_output_path: reports/evaluation.json
+  min_accuracy: 0.35
+
+monitor:
+  report_html_path: reports/evidently_drift_report.html
+  summary_json_path: reports/evidently_summary.json
+  metrics_output_path: metrics/drift_metrics.json
+  drift_share_threshold: 0.5
+  auto_retrain_on_drift: true

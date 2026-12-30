@@ -1,0 +1,66 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: betpro-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_ENV=production
+      - DEBUG=false
+      - HEADLESS=true
+      - LOG_LEVEL=INFO
+      - DATABASE_URL=sqlite:////app/backend/data/bet261_prediction.db
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+      - MODEL_PKL_PATH=/app/models/model.pkl
+    volumes:
+      - ./backend/data:/app/backend/data
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./reports:/app/reports
+      - ./metrics:/app/metrics
+      - ./logs:/app/logs
+      - ./mlruns:/app/mlruns
+    depends_on:
+      - mlflow
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: betpro-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    environment:
+      - BACKEND_HOST=backend
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.19.0
+    container_name: betpro-mlflow
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    command: >
+      mlflow server
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --default-artifact-root /mlflow/artifacts
+      --host 0.0.0.0
+      --port 5000
+    volumes:
+      - ./mlruns:/mlflow/artifacts
+      - mlflow_db:/mlflow
+
+volumes:
+  mlflow_db:

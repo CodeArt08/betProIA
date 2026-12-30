@@ -1,0 +1,63 @@
+stages:
+  prepare_data:
+    cmd: python mlops/prepare_data.py
+    deps:
+      - mlops/prepare_data.py
+    params:
+      - data
+    outs:
+      - data/processed/dataset.csv
+      - data/processed/reference.csv
+      - data/processed/current.csv
+      - data/processed/train.csv
+      - data/processed/test.csv
+
+  train:
+    cmd: python mlops/train.py
+    deps:
+      - mlops/train.py
+      - data/processed/train.csv
+    params:
+      - train
+    outs:
+      - models/model.pkl
+      - models/model_metadata.json
+    metrics:
+      - metrics/train_metrics.json:
+          cache: false
+
+  evaluate:
+    cmd: python mlops/evaluate.py
+    deps:
+      - mlops/evaluate.py
+      - models/model.pkl
+      - models/model_metadata.json
+      - data/processed/test.csv
+    params:
+      - evaluate
+      - train.experiment_name
+      - train.tracking_uri
+    outs:
+      - reports/evaluation.json:
+          cache: false
+    metrics:
+      - metrics/eval_metrics.json:
+          cache: false
+
+  monitor:
+    cmd: python mlops/monitoring.py
+    deps:
+      - mlops/monitoring.py
+      - models/model.pkl
+      - data/processed/reference.csv
+      - data/processed/current.csv
+    params:
+      - monitor
+    outs:
+      - reports/evidently_drift_report.html:
+          cache: false
+      - reports/evidently_summary.json:
+          cache: false
+    metrics:
+      - metrics/drift_metrics.json:
+          cache: false
