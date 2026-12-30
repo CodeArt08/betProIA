@@ -10,50 +10,64 @@ import concurrent.futures
 router = APIRouter()
 
 # Global browser instance - stays open between captures
+_global_playwright = None
 _global_browser = None
 _global_context = None
 _global_page = None
-_results_page_loaded = False  # Track if results page is already loaded
 
 # SINGLETON THREAD FOR PLAYWRIGHT: Empêche l'ouverture de multiples fenêtres
 _scrape_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
 
 def _get_or_create_browser():
-    """Get existing browser or create new one."""
-    global _global_browser, _global_context, _global_page
+    """Get existing browser or create new one, and bring it to front."""
+    global _global_playwright, _global_browser, _global_context, _global_page
     from playwright.sync_api import sync_playwright
     from app.core.config import settings
-    
-    # Check if existing browser/context is still valid
+
+    # Check if existing page is still alive and open
     if _global_page is not None:
         try:
-            # Test if page is still connected
+            if _global_page.is_closed():
+                raise RuntimeError("Page is closed")
             _global_page.evaluate('1')
         except Exception:
-            # Browser was closed, reset everything
             logger.info("Browser was closed, recreating...")
-            global _results_page_loaded
+            for obj, method in (
+                (_global_context, 'close'),
+                (_global_browser, 'close'),
+                (_global_playwright, 'stop'),
+            ):
+                if obj is not None:
+                    try:
+                        getattr(obj, method)()
+                    except Exception:
+                        pass
+            _global_playwright = None
             _global_browser = None
             _global_context = None
             _global_page = None
-            _results_page_loaded = False
-    
-    if _global_browser is None:
+
+    if _global_playwright is None:
         settings.HEADLESS = False  # Always visible for manual control
-        _global_browser = sync_playwright().start()
-    
-    if _global_context is None:
-        browser = _global_browser.chromium.launch(
+        _global_playwright = sync_playwright().start()
+
+    if _global_browser is None or _global_context is None or _global_page is None:
+        _global_browser = _global_playwright.chromium.launch(
             headless=False,
             args=['--disable-blink-features=AutomationControlled', '--no-sandbox']
         )
-        _global_context = browser.new_context(
+        _global_context = _global_browser.new_context(
             viewport={'width': 1920, 'height': 1080},
             user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         )
         _global_page = _global_context.new_page()
-    
+
+    try:
+        _global_page.bring_to_front()
+    except Exception:
+        pass
+
     return _global_page
 
 
@@ -306,22 +320,23 @@ async def scrape_results():
     
     def _scrape_results_sync() -> list[dict]:
         results: list[dict] = []
-        global _results_page_loaded
-        
         RESULTS_URL = "https://bet261.mg/virtual/category/instant-league/8037/results"
         
         try:
             page = _get_or_create_browser()
             
-            # Only navigate if page not already loaded
-            if not _results_page_loaded:
-                # Navigate to results page
+            # Navigate based on the actual current URL (so switching from Sync Matchs always works)
+            current_url = ""
+            try:
+                current_url = page.url or ""
+            except Exception:
+                pass
+            if "/instant-league/8037/results" not in current_url:
                 page.goto(RESULTS_URL, timeout=60000)
                 page.wait_for_timeout(3000)
-                _results_page_loaded = True
                 logger.info("Results page loaded - user can click 'Afficher plus' manually")
             else:
-                logger.info("Scraping from current page state (no refresh)")
+                logger.info("Results page already open - scraping current page state (no refresh)")
             
             # User clicks 'Afficher plus' manually, then we scrape
             logger.info("Scraping results from current page state...")
@@ -440,6 +455,7 @@ async def scrape_results():
             import traceback
             logger.error(f"Error during results scraping: {e}")
             logger.error(traceback.format_exc())
+            raise
         
         return results
     
@@ -598,167 +614,222 @@ async def scrape_matches():
     
     def _scrape_matches_sync() -> dict:
         MATCHES_URL = "https://bet261.mg/virtual/category/instant-league/8037/matches"
+        import unicodedata
+
+        def _norm(s: str) -> str:
+            s = unicodedata.normalize('NFKD', s or '')
+            s = ''.join(ch for ch in s if not unicodedata.combining(ch))
+            return s.lower().strip()
+
+        def _clean_team(s: str) -> str:
+            return re.sub(r'\s+', ' ', (s or '')).strip()
+
+        def _is_valid_team_line(s: str) -> bool:
+            if not s or len(s) < 3 or len(s) > 40:
+                return False
+            if not any(c.isalpha() for c in s):
+                return False
+            # Exclude UI / header / navigation / tab labels
+            if re.search(r'(?i)^(1|x|2|1x2|live|mt|vs|matchs?|r[eé]sultats?|classement|mi-tps|double chance|plus)$', s.strip()):
+                return False
+            if re.search(r'(?i)(live\s*\d+|de plus|mi-tps|double chance|r[eé]sultats|classement|connecter|inscrire|connexion|mot de passe|spanish league|journ[eé]e|jornada|\d{1,2}:\d{2})', s):
+                return False
+            if re.match(r'^[\d\s.,:/+\'-]+$', s):
+                return False
+            return True
         
         try:
             page = _get_or_create_browser()
             
-            # Navigate to matches page
-            page.goto(MATCHES_URL, timeout=60000)
-            
-            # Wait for match content to load - look for match containers
+            # Avoid reloading if the user already has the matches page open (preserves selected time tab)
+            current_url = ""
             try:
-                # Wait for match elements to appear (various possible selectors)
-                page.wait_for_selector('[class*="match"]', timeout=10000)
-                logger.info("Found match elements with class*='match'")
-            except:
-                logger.warning("No match elements found with class*='match', trying other selectors")
+                current_url = page.url or ""
+            except Exception:
+                pass
+            if "/instant-league/8037/matches" not in current_url:
+                page.goto(MATCHES_URL, timeout=60000)
+                page.wait_for_timeout(2000)
+            else:
+                logger.info("Matches page already open - scraping current visible tab without reload")
+            
+            # Wait briefly for decimal odds to appear (dynamic SPA rendering)
+            odd_token_re = re.compile(r'\b\d+[.,]\d{2}\b')
+            text = ""
+            for attempt in range(5):
                 try:
-                    page.wait_for_selector('[class*="event"]', timeout=5000)
-                    logger.info("Found event elements")
-                except:
-                    logger.warning("No event elements found either")
+                    text = page.inner_text('body') or ""
+                except Exception:
+                    text = ""
+                if len(odd_token_re.findall(text)) >= 9:
+                    break
+                page.wait_for_timeout(1500)
             
-            page.wait_for_timeout(2000)  # Extra wait for dynamic content
-            
-            # Try to extract match-specific content instead of whole body
-            # Look for the main content area containing matches
-            match_selectors = [
-                '[class*="match-list"]',
-                '[class*="matches-container"]',
-                '[class*="events-list"]',
-                '[class*="fixture"]',
-                '[class*="upcoming"]',
-                '.category-matches',
-                '.match-container',
-                '[class*="category-content"]',
-                'main',
-                '[role="main"]'
-            ]
-            
-            text = None
-            for selector in match_selectors:
-                try:
-                    element = page.query_selector(selector)
-                    if element:
-                        text = element.inner_text()
-                        if text and len(text) > 100:
-                            logger.info(f"Found content with selector: {selector}")
-                            break
-                except:
-                    continue
-            
-            # Fallback to body if no specific container found
-            if not text or len(text) < 100:
-                logger.warning("No specific match container found, falling back to body")
-                text = page.inner_text('body')
-            
-            
+            if not text:
+                text = page.inner_text('body') or ""
+
             # Debug: Log first 30 lines to see what we're working with
-            lines_for_debug = text.split('\n')[:30]
+            lines_for_debug = [l.strip() for l in text.split('\n') if l.strip()][:30]
             logger.info("First 30 lines of matches content:")
             for i, line in enumerate(lines_for_debug):
                 logger.info(f"  {i}: '{line}'")
             
             # Check for odds - if we find decimal odds, these are upcoming matches, not LIVE
             odds_found = []
-            # Look for individual decimal odds (like 2.45, 3.20, 2.80, or comma separated like 2,50)
             decimal_odds_pattern = r'\b\d+[\.,]\d{1,2}\b'
             for line in text.split('\n'):
                 odds_in_line = re.findall(decimal_odds_pattern, line)
-                if len(odds_in_line) >= 3:  # At least 3 odds (1, X, 2)
+                if len(odds_in_line) >= 3:
                     odds_found.append(line.strip())
                     logger.info(f"Found odds line: '{line.strip()}' -> {odds_in_line}")
             
-            has_odds = len(odds_found) > 0
-            logger.info(f"Odds detection: found {len(odds_found)} lines with odds, has_odds={has_odds}")
-            
-            # Smarter LIVE detection:
-            # Only treat as LIVE if we have clear LIVE indicators AND no betting odds
-            # AND we see signs of a match actually being played (score, time elapsed, etc.)
-            live_indicators = ['LIVE', 'EN DIRECT', 'live', 'EN COURS']
-            has_live_text = any(indicator in text for indicator in live_indicators)
-            
-            # Check for signs that a match is actually being played (not just scheduled)
-            match_in_progress_indicators = [
-                r'\d+:\d+',  # Score like 1:0
-                r'\d+\'',    # Minutes like 45'
-                r'MT:',      # Half time
-                'minute', 'minutes', 'min',
-                'temps', 'période'
-            ]
-            match_in_progress = any(re.search(ind, text, re.IGNORECASE) for ind in match_in_progress_indicators)
-            
-            logger.info(f"LIVE indicators: {has_live_text}, match in progress: {match_in_progress}")
-            logger.info(f"Indicators found: {[ind for ind in live_indicators if ind in text]}")
-            
-            # Bypass logic to avoid false positives:
-            if has_odds:
-                logger.info("Upcoming matches detected with odds - proceeding with extraction")
-            else:
-                logger.warning("No odds found, but continuing extraction anyway")
-            
-            logger.info("Proceeding with upcoming matches extraction")
+            total_odd_tokens = len(odd_token_re.findall(text))
+            has_odds = len(odds_found) > 0 or total_odd_tokens >= 9
+            logger.info(f"Odds detection: {len(odds_found)} multi-odd lines, {total_odd_tokens} decimal odds tokens, has_odds={has_odds}")
             
             def _extract_matches_from_text(lines: list[str], known_teams: list[str], matchday: int) -> list[dict]:
                 """Extract upcoming matches from text lines.
                 
-                Bet261 format: Team1, Team2, odd1, oddX, odd2 on separate lines
+                Supports multiple Bet261 layouts:
+                - Layout A (5 lines): Team1 / Team2 / odd1 / oddX / odd2
+                - Layout B (2 lines): Team1 odd1 / Team2 oddX odd2
+                - Layout C (3 lines): Team1 / Team2 / odd1 oddX odd2
+                - Layout D (odds-anchored fallback): any valid 3-odds group preceded by 2 team names
                 """
                 matches = []
+                seen = set()
+                odd_pattern = re.compile(r'^\d+[.,]\d{1,2}$')
+                odd_inline_pattern = re.compile(r'\d+[.,]\d{1,2}')
+                norm_known = [(_norm(t), t) for t in known_teams if len(t.strip()) >= 3]
+
+                def _match_known(raw_line: str) -> Optional[str]:
+                    nl = _norm(raw_line)
+                    if len(nl) < 3:
+                        return None
+                    for nt, orig in norm_known:
+                        if nt == nl or nt in nl or (len(nl) >= 4 and nl in nt):
+                            return _clean_team(raw_line)
+                    return None
+
+                def _add_match(home: str, away: str, o1: float, oX: float, o2: float):
+                    home = _clean_team(home)
+                    away = _clean_team(away)
+                    if not home or not away or _norm(home) == _norm(away):
+                        return False
+                    if not (1.01 <= o1 <= 50 and 1.01 <= oX <= 50 and 1.01 <= o2 <= 50):
+                        return False
+                    key = (_norm(home), _norm(away))
+                    if key in seen:
+                        return False
+                    seen.add(key)
+                    matches.append({
+                        'matchday': matchday,
+                        'line_position': len(matches) + 1,
+                        'home_team': home,
+                        'away_team': away,
+                        'odd_home': o1,
+                        'odd_draw': oX,
+                        'odd_away': o2,
+                        'has_odds': True
+                    })
+                    logger.info(f"Found match: {home} vs {away} - Odds: {o1}/{oX}/{o2}")
+                    return True
+
+                # Pass 1: Known-teams anchored parsing (Layout A, B, C)
                 i = 0
-                
-                # Pattern for decimal odds like "1,33" or "4.90"
-                odd_pattern = re.compile(r'^[\d]+[.,][\d]{1,2}$')
-                
-                while i < len(lines):
+                while i < len(lines) and len(matches) < 10:
                     line = lines[i].strip()
-                    
-                    # Check if this line contains a team name
-                    home_team = None
-                    for team in known_teams:
-                        if team.lower() in line.lower() or line.lower() in team.lower():
-                            home_team = line if len(line) > 2 else team
-                            break
-                    
-                    if home_team:
-                        # Look for away team in next line
-                        if i + 1 < len(lines):
-                            next_line = lines[i + 1].strip()
-                            away_team = None
-                            for team in known_teams:
-                                if team.lower() in next_line.lower() or next_line.lower() in team.lower():
-                                    away_team = next_line if len(next_line) > 2 else team
-                                    break
-                            
-                            if away_team and home_team != away_team:
-                                # Found both teams, now look for 3 odds on next lines
-                                # Pattern: odd1, oddX, odd2 on 3 consecutive lines
-                                if i + 4 < len(lines):
-                                    odd1_line = lines[i + 2].strip()
-                                    oddX_line = lines[i + 3].strip()
-                                    odd2_line = lines[i + 4].strip()
-                                    
-                                    # Check if all 3 are decimal odds
-                                    if odd_pattern.match(odd1_line) and odd_pattern.match(oddX_line) and odd_pattern.match(odd2_line):
-                                        odd_home = float(odd1_line.replace(',', '.'))
-                                        odd_draw = float(oddX_line.replace(',', '.'))
-                                        odd_away = float(odd2_line.replace(',', '.'))
-                                        
-                                        # Validate odds (reasonable range)
-                                        if 1.0 <= odd_home <= 20 and 1.0 <= odd_draw <= 20 and 1.0 <= odd_away <= 20:
-                                            matches.append({
-                                                'matchday': matchday,
-                                                'line_position': len(matches) + 1,
-                                                'home_team': home_team,
-                                                'away_team': away_team,
-                                                'odd_home': odd_home,
-                                                'odd_draw': odd_draw,
-                                                'odd_away': odd_away,
-                                                'has_odds': True
-                                            })
-                                            logger.info(f"Found match: {home_team} vs {away_team} - Odds: {odd_home}/{odd_draw}/{odd_away}")
-                                            i += 4  # Skip to after odds
+                    line_no_odds = _clean_team(odd_inline_pattern.sub('', line))
+
+                    # Layout B: "Team1 3,07" + "Team2 3,94 2,08"
+                    if i + 1 < len(lines):
+                        o1_list = odd_inline_pattern.findall(line)
+                        o2_list = odd_inline_pattern.findall(lines[i + 1])
+                        if len(o1_list) == 1 and len(o2_list) == 2:
+                            away_no_odds = _clean_team(odd_inline_pattern.sub('', lines[i + 1]))
+                            if _is_valid_team_line(line_no_odds) and _is_valid_team_line(away_no_odds):
+                                if _add_match(line_no_odds, away_no_odds,
+                                              float(o1_list[0].replace(',', '.')),
+                                              float(o2_list[0].replace(',', '.')),
+                                              float(o2_list[1].replace(',', '.'))):
+                                    i += 2
+                                    continue
+
+                    home_team = _match_known(line)
+                    if home_team and i + 1 < len(lines):
+                        away_team = _match_known(lines[i + 1])
+                        if away_team and _norm(home_team) != _norm(away_team):
+                            # Layout A: 3 consecutive odd lines
+                            if (i + 4 < len(lines)
+                                    and odd_pattern.match(lines[i + 2].strip())
+                                    and odd_pattern.match(lines[i + 3].strip())
+                                    and odd_pattern.match(lines[i + 4].strip())):
+                                _add_match(home_team, away_team,
+                                           float(lines[i + 2].replace(',', '.')),
+                                           float(lines[i + 3].replace(',', '.')),
+                                           float(lines[i + 4].replace(',', '.')))
+                                i += 5
+                                continue
+                            # Layout C: 3 odds on the next single line
+                            if i + 2 < len(lines):
+                                odds_line = odd_inline_pattern.findall(lines[i + 2])
+                                if len(odds_line) == 3:
+                                    _add_match(home_team, away_team,
+                                               float(odds_line[0].replace(',', '.')),
+                                               float(odds_line[1].replace(',', '.')),
+                                               float(odds_line[2].replace(',', '.')))
+                                    i += 3
+                                    continue
                     i += 1
+
+                # Pass 2: Odds-anchored fallback if known_teams missed matches
+                if len(matches) < 10:
+                    i = 0
+                    while i < len(lines) and len(matches) < 10:
+                        # 3 consecutive standalone odd lines preceded by 2 valid team lines
+                        if (i >= 2 and i + 2 < len(lines)
+                                and odd_pattern.match(lines[i].strip())
+                                and odd_pattern.match(lines[i + 1].strip())
+                                and odd_pattern.match(lines[i + 2].strip())):
+                            team_candidates = []
+                            for j in range(i - 1, max(-1, i - 6), -1):
+                                cand = _clean_team(lines[j])
+                                if odd_pattern.match(cand):
+                                    break
+                                if _is_valid_team_line(cand):
+                                    team_candidates.append(cand)
+                                    if len(team_candidates) == 2:
+                                        break
+                            if len(team_candidates) == 2:
+                                away_c, home_c = team_candidates[0], team_candidates[1]
+                                _add_match(home_c, away_c,
+                                           float(lines[i].replace(',', '.')),
+                                           float(lines[i + 1].replace(',', '.')),
+                                           float(lines[i + 2].replace(',', '.')))
+                                i += 3
+                                continue
+
+                        # Single line with 3 odds preceded by 2 valid team lines
+                        odds_here = odd_inline_pattern.findall(lines[i])
+                        if len(odds_here) == 3 and i >= 2:
+                            team_candidates = []
+                            for j in range(i - 1, max(-1, i - 6), -1):
+                                cand = _clean_team(lines[j])
+                                if odd_inline_pattern.search(cand):
+                                    break
+                                if _is_valid_team_line(cand):
+                                    team_candidates.append(cand)
+                                    if len(team_candidates) == 2:
+                                        break
+                            if len(team_candidates) == 2:
+                                away_c, home_c = team_candidates[0], team_candidates[1]
+                                _add_match(home_c, away_c,
+                                           float(odds_here[0].replace(',', '.')),
+                                           float(odds_here[1].replace(',', '.')),
+                                           float(odds_here[2].replace(',', '.')))
+                                i += 1
+                                continue
+                        i += 1
                 
                 return matches
 
@@ -841,10 +912,17 @@ async def scrape_matches():
             import traceback
             logger.error(f"Error during matches scraping: {e}")
             logger.error(traceback.format_exc())
-            return {"status": "ERROR", "matches": []}
+            return {"status": "ERROR", "error": str(e) or type(e).__name__, "matches": []}
     
     try:
         payload = await asyncio.get_running_loop().run_in_executor(_scrape_executor, _scrape_matches_sync)
+        
+        if payload.get("status") == "ERROR":
+            return ScrapeResultResponse(
+                success=False,
+                message=f"Erreur: {payload.get('error', 'échec du scraping des matchs')}",
+                matches_count=0
+            )
         
         if payload.get("status") == "LIVE":
             return ScrapeResultResponse(
