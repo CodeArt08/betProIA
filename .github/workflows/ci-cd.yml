@@ -1,0 +1,175 @@
+name: MLOps CI/CD
+
+on:
+  push:
+    branches: ["main", "develop"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "20"
+  AWS_REGION: ${{ secrets.AWS_REGION || 'eu-west-3' }}
+  ECR_BACKEND_REPO: ${{ secrets.ECR_BACKEND_REPO || 'betpro-backend' }}
+  ECR_FRONTEND_REPO: ${{ secrets.ECR_FRONTEND_REPO || 'betpro-frontend' }}
+  ECS_CLUSTER: ${{ secrets.ECS_CLUSTER || 'betpro-cluster' }}
+  ECS_SERVICE: ${{ secrets.ECS_SERVICE || 'betpro-service' }}
+
+jobs:
+  test-and-lint:
+    name: Tests & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements-mlops.txt
+
+      - name: Installer les dépendances Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements-mlops.txt
+
+      - name: Vérification Ruff
+        run: ruff check backend/app/api/mlops.py mlops/ backend/tests/ --select E9,F63,F7,F82
+
+      - name: Exécuter le pipeline ML
+        run: |
+          python mlops/prepare_data.py
+          python mlops/train.py
+          python mlops/evaluate.py
+          python mlops/monitoring.py
+
+      - name: Lancer pytest
+        env:
+          DATABASE_URL: sqlite:///./data/bet261_prediction.db
+          DEBUG: "false"
+        run: pytest backend/tests -v
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mlops-reports-and-metrics
+          path: |
+            models/model.pkl
+            models/model_metadata.json
+            metrics/
+            reports/
+          retention-days: 14
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+  build-docker:
+    name: Build Docker
+    needs: test-and-lint
+    runs-on: ubuntu-latest
+    outputs:
+      image_tag: ${{ steps.meta.outputs.tag }}
+      aws_configured: ${{ steps.check_aws.outputs.configured }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mlops-reports-and-metrics
+          path: .
+
+      - id: meta
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - id: check_aws
+        env:
+          AWS_KEY: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        run: |
+          if [ -n "$AWS_KEY" ] && [ -n "$AWS_SECRET" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Sur les PR ou sans secrets AWS, on vérifie seulement que les images buildent
+      - name: Build de validation
+        if: steps.check_aws.outputs.configured != 'true' || github.event_name == 'pull_request'
+        run: |
+          docker build -f backend/Dockerfile -t betpro-backend:${{ steps.meta.outputs.tag }} .
+          docker build -f frontend/Dockerfile -t betpro-frontend:${{ steps.meta.outputs.tag }} ./frontend
+
+      - if: steps.check_aws.outputs.configured == 'true' && github.event_name != 'pull_request'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: login-ecr
+        if: steps.check_aws.outputs.configured == 'true' && github.event_name != 'pull_request'
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build & Push vers ECR
+        if: steps.check_aws.outputs.configured == 'true' && github.event_name != 'pull_request'
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          docker build -f backend/Dockerfile -t "$REGISTRY/$ECR_BACKEND_REPO:$TAG" -t "$REGISTRY/$ECR_BACKEND_REPO:latest" .
+          docker push "$REGISTRY/$ECR_BACKEND_REPO:$TAG"
+          docker push "$REGISTRY/$ECR_BACKEND_REPO:latest"
+
+          docker build -f frontend/Dockerfile -t "$REGISTRY/$ECR_FRONTEND_REPO:$TAG" -t "$REGISTRY/$ECR_FRONTEND_REPO:latest" ./frontend
+          docker push "$REGISTRY/$ECR_FRONTEND_REPO:$TAG"
+          docker push "$REGISTRY/$ECR_FRONTEND_REPO:latest"
+
+  deploy-ecs:
+    name: Deploy AWS ECS
+    needs: build-docker
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build-docker.outputs.aws_configured == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - id: render-backend
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: deploy/aws/task-definition.json
+          container-name: betpro-backend
+          image: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND_REPO }}:${{ needs.build-docker.outputs.image_tag }}
+
+      - id: render-frontend
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: ${{ steps.render-backend.outputs.task-definition }}
+          container-name: betpro-frontend
+          image: ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_REPO }}:${{ needs.build-docker.outputs.image_tag }}
+
+      - uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.render-frontend.outputs.task-definition }}
+          service: ${{ env.ECS_SERVICE }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          wait-for-service-stability: true

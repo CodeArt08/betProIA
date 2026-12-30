@@ -1,0 +1,67 @@
+{
+  "model_name": "logistic_regression",
+  "mlflow_run_id": "871a5e75cb7544b8bb1fdb6c3e4d4c9d",
+  "classes": [
+    "D",
+    "N",
+    "V"
+  ],
+  "metrics": {
+    "test_accuracy": 0.5,
+    "test_f1_macro": 0.3813,
+    "test_log_loss": 0.9958,
+    "test_samples": 1382,
+    "min_accuracy_gate": 0.35,
+    "quality_gate_passed": true
+  },
+  "confusion_matrix": [
+    [
+      86,
+      35,
+      203
+    ],
+    [
+      67,
+      42,
+      286
+    ],
+    [
+      50,
+      50,
+      563
+    ]
+  ],
+  "classification_report": {
+    "D": {
+      "precision": 0.4236453201970443,
+      "recall": 0.2654320987654321,
+      "f1-score": 0.32637571157495254,
+      "support": 324.0
+    },
+    "N": {
+      "precision": 0.33070866141732286,
+      "recall": 0.10632911392405063,
+      "f1-score": 0.16091954022988506,
+      "support": 395.0
+    },
+    "V": {
+      "precision": 0.535171102661597,
+      "recall": 0.8491704374057315,
+      "f1-score": 0.6565597667638484,
+      "support": 663.0
+    },
+    "accuracy": 0.5,
+    "macro avg": {
+      "precision": 0.42984169475865475,
+      "recall": 0.40697721669840475,
+      "f1-score": 0.381285006189562,
+      "support": 1382.0
+    },
+    "weighted avg": {
+      "precision": 0.4505857062723036,
+      "recall": 0.5,
+      "f1-score": 0.43748775275363294,
+      "support": 1382.0
+    }
+  }
+}

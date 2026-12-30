@@ -1,0 +1,168 @@
+schema: '2.0'
+stages:
+  prepare_data:
+    cmd: python mlops/prepare_data.py
+    deps:
+    - path: mlops/prepare_data.py
+      hash: md5
+      md5: 7ed7dc3b7c3e3c75e1565a294936b6d0
+      size: 8164
+    params:
+      params.yaml:
+        data:
+          db_path: backend/data/bet261_prediction.db
+          raw_export_path: data/processed/dataset.csv
+          reference_path: data/processed/reference.csv
+          current_path: data/processed/current.csv
+          train_path: data/processed/train.csv
+          test_path: data/processed/test.csv
+          test_size: 0.2
+          reference_ratio: 0.7
+          min_db_samples: 100
+          synthetic_samples: 800
+          random_state: 42
+    outs:
+    - path: data/processed/current.csv
+      hash: md5
+      md5: a03c5c72293a751ff832ad4b21b328b1
+      size: 2499986
+    - path: data/processed/dataset.csv
+      hash: md5
+      md5: 39aa9d38745689d0f90b90d05d1283b0
+      size: 8079572
+    - path: data/processed/reference.csv
+      hash: md5
+      md5: 9a60645069ff4fa46dcad397939c6c8f
+      size: 5581879
+    - path: data/processed/test.csv
+      hash: md5
+      md5: 7ef793424c6c54b8ff285182e3381788
+      size: 1619704
+    - path: data/processed/train.csv
+      hash: md5
+      md5: 40c99b54229f4e77467e2aa66011f31d
+      size: 6462161
+  train:
+    cmd: python mlops/train.py
+    deps:
+    - path: data/processed/train.csv
+      hash: md5
+      md5: 40c99b54229f4e77467e2aa66011f31d
+      size: 6462161
+    - path: mlops/train.py
+      hash: md5
+      md5: 0f5b352fc1bf3d7129d3dc7984925298
+      size: 6558
+    params:
+      params.yaml:
+        train:
+          experiment_name: betpro-match-prediction
+          tracking_uri: file:./mlruns
+          model_output_path: models/model.pkl
+          metadata_output_path: models/model_metadata.json
+          metrics_output_path: metrics/train_metrics.json
+          cv_folds: 5
+          random_state: 42
+          candidates:
+            logistic_regression:
+              C: 0.5
+              max_iter: 2000
+            random_forest:
+              n_estimators: 200
+              max_depth: 12
+              min_samples_split: 5
+              min_samples_leaf: 2
+            gradient_boosting:
+              n_estimators: 150
+              max_depth: 5
+              learning_rate: 0.08
+              subsample: 0.8
+    outs:
+    - path: metrics/train_metrics.json
+      hash: md5
+      md5: cb76795e4db5b01667a89db5a55342ed
+      size: 1021
+    - path: models/model.pkl
+      hash: md5
+      md5: 25e4c753eea4c46201d32ef658f5ca0e
+      size: 9581
+    - path: models/model_metadata.json
+      hash: md5
+      md5: 9c1ca8061ca7ca5029d76392726f0292
+      size: 8338
+  evaluate:
+    cmd: python mlops/evaluate.py
+    deps:
+    - path: data/processed/test.csv
+      hash: md5
+      md5: 7ef793424c6c54b8ff285182e3381788
+      size: 1619704
+    - path: mlops/evaluate.py
+      hash: md5
+      md5: 35562deabef86a5a63be045617dd4b1b
+      size: 3722
+    - path: models/model.pkl
+      hash: md5
+      md5: 25e4c753eea4c46201d32ef658f5ca0e
+      size: 9581
+    - path: models/model_metadata.json
+      hash: md5
+      md5: 9c1ca8061ca7ca5029d76392726f0292
+      size: 8338
+    params:
+      params.yaml:
+        evaluate:
+          metrics_output_path: metrics/eval_metrics.json
+          report_output_path: reports/evaluation.json
+          min_accuracy: 0.35
+        train.experiment_name: betpro-match-prediction
+        train.tracking_uri: file:./mlruns
+    outs:
+    - path: metrics/eval_metrics.json
+      hash: md5
+      md5: a484153b00fe527ab1ec8e3a8551c340
+      size: 171
+    - path: reports/evaluation.json
+      hash: md5
+      md5: f90e001e92785422ff22062366faf5e7
+      size: 1393
+  monitor:
+    cmd: python mlops/monitoring.py
+    deps:
+    - path: data/processed/current.csv
+      hash: md5
+      md5: a03c5c72293a751ff832ad4b21b328b1
+      size: 2499986
+    - path: data/processed/reference.csv
+      hash: md5
+      md5: 9a60645069ff4fa46dcad397939c6c8f
+      size: 5581879
+    - path: mlops/monitoring.py
+      hash: md5
+      md5: 92c186f1822c47405f463f71bfed2fed
+      size: 6334
+    - path: models/model.pkl
+      hash: md5
+      md5: 25e4c753eea4c46201d32ef658f5ca0e
+      size: 9581
+    params:
+      params.yaml:
+        monitor:
+          report_html_path: reports/evidently_drift_report.html
+          summary_json_path: reports/evidently_summary.json
+          metrics_output_path: metrics/drift_metrics.json
+          drift_share_threshold: 0.5
+          auto_retrain_on_drift: true
+    outs:
+    - path: metrics/drift_metrics.json
+      hash: md5
+      md5: c68ee320af1cd96d1e16dccab5064286
+      size: 188
+    - path: reports/evidently_drift_report.html
+      hash: md5
+      md5: b5d7d6c1211123da132bbf59e1587ed7
+      size: 10893957
+    - path: reports/evidently_summary.json
+      hash: md5
+      md5: 605bc60a02ad81d7af760492bc30dae9
+      size: 624

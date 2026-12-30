@@ -1,0 +1,8 @@
+{
+  "test_accuracy": 0.5,
+  "test_f1_macro": 0.3813,
+  "test_log_loss": 0.9958,
+  "test_samples": 1382,
+  "min_accuracy_gate": 0.35,
+  "quality_gate_passed": true
+}
